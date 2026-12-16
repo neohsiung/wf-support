@@ -1,4 +1,4 @@
-# 由 dev-standard v0.23.2 產生，請勿手改；要改請改 dev-standard 的 components/pr-checks，再跑 sync.py update
+# 由 dev-standard v0.24.0 產生，請勿手改；要改請改 dev-standard 的 components/pr-checks，再跑 sync.py update
 """外殼：用 gh 取 PR 資料、合併、留言。決策不在這裡。
 
 整個套件只有這個檔起子行程，且只有四處：`_run`（gh）、`_git_head`（唯讀的 `git rev-parse HEAD`）、`_git`（準備 base checkout 的 fetch／worktree）與 `run_classifier`（risk.json 指定的 argv）。
@@ -360,6 +360,27 @@ def fetch(number, repo=None, ci_mode=False, cfg=None, local_automerge_off=False,
                      cfg=cfg, classifier_level=level, ci=ci, comments=comments, other_pr_files=others,
                      other_pr_meta=metas, head_ref=d["headRefName"],
                      automerge_off=off, trusted=trusted, base=base, default_branch=dbranch, bootstrap=bootstrap)
+
+
+def pr_removed(number, repo=None) -> set:
+    """PR 刪掉的檔（files API 的 status == removed）。用來確認「head 上沒有 risk.json」是這支 PR 刪的，不是讀錯。"""
+    out = _run(["api", f"repos/{_slug(repo)}/pulls/{number}/files", "--paginate", "--jq",
+                '.[] | select(.status == "removed") | .filename']).stdout
+    return {l.strip() for l in out.splitlines() if l.strip()}
+
+
+def open_pr_snapshots(repo=None, exclude=None, known=None) -> dict:
+    """所有開著的 PR（含 draft）的改動檔與內文，給 risk.reprice 用：{編號: (改動檔, 內文)}。
+    known：已經取過的 {編號: 改動檔}（fetch 的 other_pr_files），不重抓。
+    清單到上限或任一 PR 的改動檔不完整都丟 GhError：少看一支等於漏報一支被重新定價的 PR。"""
+    known = known or {}
+    lcmd = ["pr", "list", "--state", "open", "--limit", str(LIST_LIMIT), "--json", "number,body,changedFiles"] + (["--repo", repo] if repo else [])
+    opens = json.loads(_run(lcmd).stdout)
+    if len(opens) >= LIST_LIMIT:
+        raise GhError(f"開著的 PR 達 {LIST_LIMIT} 筆上限，無法確認全部重算")
+    return {o["number"]: (known[o["number"]] if o["number"] in known else pr_files(o["number"], repo, o.get("changedFiles")),
+                          o.get("body") or "")
+            for o in opens if o["number"] != exclude}
 
 
 def merge(number, sha, repo=None):

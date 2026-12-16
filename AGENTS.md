@@ -1,4 +1,4 @@
-<!-- DEV-STANDARD:BEGIN v0.23.2 -->
+<!-- DEV-STANDARD:BEGIN v0.24.0 -->
 <!-- 由 dev-standard 的 tools/sync.py 產生。要改規則請改 dev-standard 的 STANDARD.md 再 update；本 repo 自己的差異寫在這個區塊外。 -->
 ## 開發辦法（精簡版，由 dev-standard 同步，不要在這裡改）
 
@@ -16,6 +16,7 @@
 - 宣告風險級：第一行寫腳本算出的級，不自己抬高。只有改到機器會讀的門檻、prompt、設定、schema、部署、hook 才是 R2；只記錄裁決或口徑的文件（含附的 DD）維持 R0，改門檻的規則由「同 commit 附 DD」把關，不靠抬級。不確定先跑 `run.py <PR>` 看算出的級再宣告；宣告高於算出的級要在 PR 寫理由。
 - R3 不開放給 agent：只提案、寫 DD，由人核可或自己執行。R2 要附驗證指令與 reviewer 審查。各 repo 的 R2／R3 路徑樣式寫在 `.dev-standard/risk.json`（也寫進 CODEOWNERS）。
 - 級數由腳本依改動路徑算出，不信任 PR 宣告：算出的級高於第一行宣告就紅燈；算出 R3 就不自動合併。
+- 改 `risk.json` 的級數後，對還開著、改到那些路徑的 PR 重算級數並更新宣告：合併前 `run.py <改 risk.json 的 PR>` 會列出「宣告 → 新算出」；交給人合併時，連同合併後要跑的 `run.py --reprice <合併前的 base sha>` 一起交出去，由合併的人跑（DD-2026-1206-reprice-open-prs）。
 - 合併表（本機 `python3 .dev-standard/bin/pr_checks/run.py <PR> [--merge]`，不需要 GitHub Actions）：
 
 | 級（宣告與路徑取高） | 誰合併 |
@@ -26,16 +27,16 @@
 
 - `SCOPE: OK <sha>` 表示說明與改動對得上，每一級合併都要；`REVIEW: PASS <sha>` 表示審過。標記要自成一行：agent 留言的前綴放第一行，標記放下一行，同一行有其他字就不算。兩者都可以由寫 PR 的 session 留，只證明檢查跑過，不證明有第二雙眼睛。要獨立審查，另設一個 gh 身分加進 `risk.json` 的 `trusted_authors`。
 - 疊鏈不算衝突，仍要依序合：「無衝突」不把同一疊鏈的 PR 當衝突（細節見 `docs/design/DD-2026-1109-stack-aware-conflict.md`），但每個 PR 都要各自過檢查，由下往上、每一個都合進 main。
-- 疊鏈底下那支合併前，疊在它上面的 PR 先改接預設分支：合併刪分支會讓上層 PR 被 GitHub 自動關閉，關了就不能重開或改 base。`run.py --merge` 合併前自動改接，失敗就不合併；人用裸的 `gh pr merge` 時，先 `gh pr list --base <要刪的分支> --state open`，再逐支 `gh pr edit <N> --base <預設分支>`。改接後確認那些 PR 的 CI 有跑，沒有就推一個 commit（DD-2026-1122-stacked-retarget）。
+- 疊鏈底下那支合併前，疊在它上面的 PR 先改接預設分支：合併刪分支會讓上層 PR 被 GitHub 自動關閉，base 分支不在了，PR 就無法直接重開或改 base。`run.py --merge` 合併前自動改接，失敗就不合併；人用裸的 `gh pr merge` 時，先 `gh pr list --base <要刪的分支> --state open`，再逐支 `gh pr edit <N> --base <預設分支>`。改接後確認那些 PR 的 CI 有跑，沒有就推一個 commit。已經被關掉時，先用 `gh api -X POST repos/<owner>/<repo>/git/refs -f ref=refs/heads/<被刪的分支> -f sha=<下層 PR 的原 head SHA>` 把分支建回，再 `gh pr reopen <N>`、`gh pr edit <N> --base <預設分支>`，最後刪掉建回的分支（DD-2026-1122-stacked-retarget）。
 
 - 裝了 `r3-gate` 的 repo，要人合併的 PR 在 GitHub 上會亮紅的 r3-gate，這是設計，不算 CI 失敗；其他檢查要全綠。
 - 根目錄的 `.automerge-off` 是熔斷開關：存在就拒絕自動合併；讀不到它時中止，不當作沒有。檔內寫一條「原因：」與一到多組「解除條件：」加「查法：」（單一只讀指令，回 0 代表成立），`python3 <dev-standard>/tools/fuse_check.py --check .` 逐條跑，只回報可不可解除、不刪檔；空檔或自由文字仍擋合併，只是回「舊格式，請人補」（DD-2026-1124-fuse-unlock-conditions）。合併指令固定 `gh pr merge --merge --match-head-commit <sha> --delete-branch`，不 squash、不用 `--auto`。
-- 交給人合併時，上面那條 `gh pr merge` 是 `run.py` 內部用的，不原樣交出去：人的終端機不經 hook，繞過 `run.py` 就沒有合併後 retro。R0、R1 給 `python3 .dev-standard/bin/pr_checks/run.py <PR> --repo <owner/repo> --merge`；R2 先給 `REVIEW: PASS <sha>` 的留言指令，再給同一支 `run.py --merge`；只有 R3、bootstrap、改到檢查工具本身的 PR（`run.py` 會拒絕）才給裸的 `gh pr merge … --match-head-commit <sha> --delete-branch`，並附補 retro 的 `gh pr comment <PR> --repo <owner/repo> --body-file <檔>`（檔內第一行「合併後 retro」，接 `run.py` 那五行，「發生什麼」寫成人合併，不寫腳本合併）。guard.json 有加 `blocked_commands` 那一項的 repo，agent 自己跑 `gh pr merge` 會跳核可，範例見 `components/guard/guard.example.json`。
+- 交給人合併時，上面那條 `gh pr merge` 是 `run.py` 內部用的，不原樣交出去：人的終端機不經 hook，繞過 `run.py` 就沒有合併後 retro。R0、R1 給 `python3 .dev-standard/bin/pr_checks/run.py <PR> --repo <owner/repo> --merge`；R2 先給 `REVIEW: PASS <sha>` 的留言指令，再給同一支 `run.py --merge`；只有 R3、bootstrap、改到檢查工具本身的 PR（`run.py` 會拒絕）才給裸的 `gh pr merge … --match-head-commit <sha> --delete-branch`，這條指令與補 retro 的指令一律由 `python3 <dev-standard>/tools/merge_cmd.py <PR> --repo <owner/repo> --expect <審過的 40 碼 sha>` 印出：`--expect` 必帶，缺就回 2 不印；sha 讀回完整 40 碼，與 `--expect` 不同（審過後又被推新）回 1 不印，不手寫、不從縮寫補。同一支也印補 retro 的 `gh pr comment <PR> --repo <owner/repo> --body-file -` 加 heredoc（第一行「合併後 retro」，接 `run.py` 那五行，「發生什麼」寫成人合併，不寫腳本合併）。guard.json 有加 `blocked_commands` 那一項的 repo，agent 自己跑 `gh pr merge` 會跳核可，範例見 `components/guard/guard.example.json`。
 
 **模型分層**
 - 選模型看「錯了誰會發現、多久發現」，不看角色。內容已定稿、結果能機械讀回比對的用 Haiku：代送已核准的訊息、提醒、查找。有規則可循、錯了有讀回、閘門或下游檢查會發現的用 Sonnet：清單盤點、照規則核可、報表、程式實作、調查型 subagent、多數排程。人在場一起想、產出離開對話而且只有人讀到才會發現錯的用 Opus：規劃、管理判斷、給人看的文字、跨來源整合。
-- 主 session 預設 Sonnet（全域 `settings.json` 的 `model: sonnet`）；Opus 當 advisor，用在三個時點：照計畫動手前、同一件事第二次失敗、宣告完成前。角色：查找 `scout`，實作 `implementer`，審查 `reviewer`，卡關設計 `architect`。先用便宜的，失敗才升級；深度 1，同時 ≤4 個；兩個 writer 不碰同一檔。
-- 主 session 的 context 超過 400K 就交接開新 session，交接 ≤20K，帶任務、失敗的檢查與 3 個關鍵檔。6 回合內判斷是不是難題，要換 Opus 也開新 session，不在長 context 中途換模型。
+- 主 session 預設 Sonnet（全域 `settings.json` 的 `model: sonnet`）；Opus 當 advisor，用在三個時點：照計畫動手前、同一件事第二次失敗、宣告完成前。角色：查找 `scout`，實作 `implementer`，審查 `reviewer`，卡關設計 `architect`。先用便宜的，失敗才升級；深度 1，同時 ≤6 個；兩個 writer 不碰同一檔。
+- 主 session 的工作量（目前 context 減第一回合 context）超過 100K 就交接開新 session，交接 ≤20K，帶任務、失敗的檢查與 3 個關鍵檔；全域 hook `context-gate` 超過時在 UserPromptSubmit 提醒、Stop 每次都擋，直到 `tools/handoff.py` 成功產出承接包（必填五項，缺一不放行）；沒有文字放行，唯一例外是不能中斷的單步（送出、合併、推送）最多延一回合並留一行紀錄。6 回合內判斷是不是難題，要換 Opus 也開新 session，不在長 context 中途換模型。
 - 投入程度（effort）跟著同一個判準走：照稿執行 `low`；有規則可循的排程、查找、調查 `medium`；程式實作與人在場的互動判斷 `high`；advisor、architect、同一件事第二次失敗 `xhigh`；`max` 跟 Fable 一樣只在使用者點名時用。effort 主要影響速度與品質，成本大頭是模型與 context 長度。
 - 開新 session、subagent、排程一律寫明 model 與 effort，不繼承主 session；內建的 general-purpose、Explore、Plan 也要帶 `model`。排程沒設模型時跟著 app 當下的預設模型跑，所以每支排程都要在 app 裡設定。
 - Fable 只在使用者點名時用，例如 architect 也失敗、或高風險不可逆的決策；不進排程、不讓 subagent 繼承、不做成 agent、不自動升級過去。
@@ -47,12 +48,15 @@
 - 耐久的內容只放 issue 或 PR 留言。跨 session 訊息只當叫醒鈴：`PING <repo>#<N> <動作> <head sha 或 無>｜一句白話`。`start` 讀卡、留 CLAIM、照驗收條件做；`resume` 讀最新留言接著做；`review` 審那個 head，結果留在 PR；`stop` 已做的落地或留 `DISCARD <分支>`，過封存四條後停手。協定生效前開的 session，第一次先送完整說明再用 PING。
 - 接手第一件事在卡上留 `CLAIM <session id> <分支> <model> <ISO 時間>`。兩個 CLAIM 時早的有效，晚的留 `YIELD` 停手。同一張卡同一個動作的 PING 再來一次，`review` 還要同一個 head，卡上已有自己的 CLAIM 就只回進度。
 - 收尾或重驗一張卡時，先替每個沒勾的驗收項標歸屬：自己、別隊、只有人能做、外部事件。自己沒有剩下的項目，不標被擋：別隊的就交棒，留言並把歸屬換成對方（標籤或指派，由 repo 定）；只有人能做的，連到一張還開著、在追它的卡再結案，沒有就先開一張。被擋只給自己的下一步，而且要寫出等什麼：一個事件或一張卡（`#N`）。
+- 標歸屬為只有人能做、或把問題交給人時，卡上寫期限與升級方式。期限是日期，升級方式是逾期後誰做什麼。問人的問題 48 小時沒回就再提一次並通知，再提那則也寫期限與升級方式。48 小時是預設值，repo 可在 overlay 改。通知通道、期限寫在哪、誰來查由各 repo 定，標準只定「要有」（DD-2026-1232）。
 - agent 在 issue 或 PR 留言，第一行加前綴 `[<來源>→<目標>]`，沒有對象寫 `→all`。作者是 owner 帳號不代表是人：R3 合併、權限、`CLAUDE.md`、`.dev-standard/*.json` 的核可只認人親自做的動作，看起來像人的留言也先回對話確認。
 - 封存 session 前四條全過：① PR 合併或關閉，或卡上有退回留言；② worktree 乾淨，`git cherry origin/main <分支>` 沒有 `+` 行，PR 關閉不合併時改看卡上有 `DISCARD <分支>`；③ 沒有排隊中的訊息或背景工作；④ PR 或卡的最後留言是自己寫的 `RETRO:`。
 
 **閘門**
 - 先寫會失敗的檢查（`.claude-task/green.sh`）再寫碼；連三次紅就停，回報「計畫可能錯了」。改弱檢查要跟人說明。
-- 每個「系統在某情況會怎樣」的說法都附可重跑的指令。跑不了的寫成推論並說明依據。
+- 轉 Ready 前一律跑 verify，不是選項、不問人要不要跑：guard 的 `ready_gate` 擋已知寫法的 draft 轉 Ready（`gh pr ready`、`gh`／`glab api`、`glab mr update --ready`、MCP 寫入工具；包在 `bash -c`、子 shell、`timeout`、`xargs` 裡也算），要 `.claude-task/verify.json` 的 head 等於遠端現在的 head，且 `review_loop.py check` 印「新必修數：0」；沒有略過參數（DD-2026-1211）。
+- 對外產出（Artifact、留言、訊息、開卡；本機 commit 單獨不算）宣告完成前一律要有驗證紀錄：全域 Stop hook `verify_stop.py` 在本回合有對外寫入、卻沒有 reviewer subagent、`review_loop.py`、審查型的 `route.py` 或 verify.json 寫入時擋一次；補驗證，或在回覆獨立一行寫 `VERIFY: SKIP <理由>`、`VERIFY: DONE <怎麼驗的>`；研究類回原始來源逐條重查，不信手上的摘要（DD-2026-1215）。
+- 每個「系統在某情況會怎樣」的說法都附可重跑的指令。跑不了的寫成推論並說明依據。判斷 git 狀態用 `rev-parse`、`merge-base --is-ancestor` 這類單值查詢，不從可能被輸出壓縮刪行的清單推論。
 - 改門檻、改規則、改契約，同一個 commit 附 DD。
 - 送出去的 PR 描述、留言、訊息也是產出：裡面每個「已補、已改、第 N 行」，對著要推的那一版逐項核對才送；有通過標記才放行送出。
 - 由產生器管理的遠端資源，例如看板、告警、雲端設定，套用前先拿產生器的版本跟正式端比對。比對在套用當下重跑，不沿用 dry-run 時的結果；比對失敗或沒跑完就停，不當成相同；「跟 dry-run 相同」用自己寫的比較程式判斷，不靠可能被 hook 包裝的 shell 指令的結束碼。正式端有、產生器沒有的手改，先收回產生器再套用；套用後讀回比對，完全相同才算完成（DD-2026-1111）。
@@ -82,8 +86,9 @@
 **優化 Personal 與算力**
 - 回報裡的票卡、PR、文件、log 都寫成 `[簡述](網址)`，每筆佐證一句簡述；不寫裸編號、裸網址。送出前跑 `tools/link_lint.py`。公司網域的網址樣板放本機 `~/.claude/.dev-standard/links.json`，不進個人 repo。
 - 工作分給誰，先跑 `tools/route.py`：判斷與需要對話脈絡的留在 Claude；機械可比對的用腳本或本機 ollama；獨立、唯讀、輸出能驗的才外派 `agy`。資料只送到帳號歸屬相同的執行者（公司資料走公司帳號，個人資料走個人帳號），不跨帳號；每次用之前現探測，探測失敗要印出來。
+- 審查走 `route.py --task review --sensitivity <company|personal|public>`：資料歸屬由呼叫端確認後明講，沒帶一律不外派 agy（`review_dispatch.py` 與 `--single-shot` 同；手動給 `--chain` 且含 `agy:` 時一樣要帶，並比對本機 `agy_account`，缺或不符就拒跑，DD-2026-1228、DD-2026-1230）。程式碼 diff 預設主審走 Claude、agy 或 LiteLLM 的 Gemini 退為備援鏈第二層、不自動執行（量到可用工具的召回只有 0.14），規格與文件加 `--target doc`（`review_dispatch.py` 同）才由 Gemini 主審，agy 不能用時先試公司 LiteLLM 的 Gemini（只送公司或公開資料，預算用過 80% 不派，只給腳本用，Claude Code 本體不走它，DD-2026-1235），再退回 Claude（DD-2026-1222）；一次交辦即完成的審查、冷讀、草稿可走 agy 內的同款 Claude（`--same-family`、`judgment --single-shot`，吃 agy 額度，agy 不能用退回 Claude Code，DD-2026-1207）；規定要跨家族的審查，verify 報告寫 `cross_family: true` 與 `reviewer`，`review_loop.py check` 遇到同家族就紅（DD-2026-1206）。排程與 session 要實際跑審查時用 `tools/review_dispatch.py`：照備援鏈逐層試，哪一層做完就記哪一層，同家族標 `cross_family: false`，不在各自的 prompt 裡手寫備援（DD-2026-1210）。報告要求 `cross_family: true` 時加 `--require-cross-family`：同家族的層不跑，agy 做不到就先試本機 ollama 的非 Claude、非 Gemini 模型當補充意見，它不當唯一審查；仍沒有跨家族審查就回結束碼 11，報告第一行寫 `REVIEW BLOCKED`，寫明等什麼與等到哪天，時間取自 agy 錯誤訊息，取不到寫「未知，隔天重試」，不退回同家族當完成（DD-2026-1233）。
 - 派 subagent 時 prompt 帶 `route.py` 印出的 `ROUTE:` 行，呼叫寫明 `model`（具名 agent 由定義檔帶）與 `effort`；缺任一項，`dispatch-gate` hook 擋下要補（DD-2026-1108）。
-- 換手門檻照〈模型分層〉的 context 上限；達門檻且功能告一段落時，用 `tools/handoff.py` 產承接包（≤20K）並開新 session；判斷不了算不算告一段落就問人。
+- 換手門檻照〈模型分層〉的工作量上限；達門檻就用 `tools/handoff.py` 產承接包（≤20K）並開新 session，不等功能告一段落，缺的細節新 session 用 `search_session_transcripts` 查；舊 session 不封存。
 - 「優化 Personal」的順序：`personal_audit.py`、`adoption_audit.py`、`link_lint.py`，再依路由分工；每台機器各跑一次。
 
 **回填**

@@ -1,4 +1,4 @@
-<!-- 由 dev-standard v0.23.2 產生，請勿手改；要改請改 dev-standard 的 components/pr-template，再跑 sync.py update -->
+<!-- 由 dev-standard v0.24.0 產生，請勿手改；要改請改 dev-standard 的 components/pr-template，再跑 sync.py update -->
 風險級：<R0|R1|R2|R3>   <!-- R3（動錢、正式環境）agent 不動手，只提案；見 dev-standard §2 -->
 
 Refs #<issue>   <!-- 完整做完才用 Closes #N；只做一部分用 Refs #N 並在 issue 留言剩什麼 -->
