@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-# 由 dev-standard v0.23.2 產生，請勿手改；要改請改 dev-standard 的 components/pr-checks，再跑 sync.py update
+# 由 dev-standard v0.24.0 產生，請勿手改；要改請改 dev-standard 的 components/pr-checks，再跑 sync.py update
 """本機入口：取 PR 資料、跑七項檢查、印每項結果、依風險級決定能不能合併。不需要 GitHub Actions。
 
   python3 .dev-standard/bin/pr_checks/run.py <PR>             跑全部檢查，印表與決定（不合併）
   python3 .dev-standard/bin/pr_checks/run.py <PR> --merge     全過且規則允許才合併（gh pr merge --merge --match-head-commit …）
   python3 .dev-standard/bin/pr_checks/run.py <PR> --ci        只跑靜態項（給 workflow 用），不合併
   python3 .dev-standard/bin/pr_checks/run.py <PR> --gate      只判「要不要人合併」（r3-gate workflow 用）：要就回 1，不合併
+  python3 .dev-standard/bin/pr_checks/run.py --reprice <舊 ref>  risk.json 改過之後，用舊 ref（合併前的 base sha）與預設分支
+                                                              的 risk.json 重算所有開著的 PR，印「宣告 → 新算出」；有宣告要改回 1
   python3 .dev-standard/bin/pr_checks/run.py --body-file B --files-file F [--risk-file R]
                                                               離線靜態項：描述與改動檔清單都是檔案（測試與 hermes 式 CI 用）
 
@@ -20,6 +22,7 @@
 --repo-root 指定本機 repo（預設從目前目錄往上找）；
 PR 改到檢查工具本身（.dev-standard/bin/pr_checks/**、risk.json、classifier 腳本）一律當 R3：要人合併，--ci 也一樣。
 bootstrap：base 還沒有 risk.json、而本 PR 加入它時，暫用本 PR 版本評估（印警告），一律要人合併、--ci 不算工具失敗；PR 沒加它則照舊是工具失敗。
+PR 改到 risk.json 時（非 --ci），另外用 PR 版 risk.json 重算其他開著的 PR，印出哪些宣告要改（DD-2026-1206-reprice-open-prs）。
 PR 的 base 不是 repo 預設分支、或改動檔清單被截斷（>=3000 或筆數對不上 changedFiles）也不自動合併。
 """
 from __future__ import annotations
@@ -28,6 +31,7 @@ import argparse
 import importlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -76,6 +80,33 @@ def gate(number, repo=None) -> int:
     return 1 if why else 0
 
 
+REF = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._/-]*$")
+
+
+def reprice_text(old_cfg, new_cfg, repo=None, exclude=None, known=None):
+    """(印出的文字, 要不要人處理)。要人處理＝有宣告要改，或有沒評估的鍵（classifier 等）換了。
+    讀不到就丟例外，由呼叫端轉成工具失敗。"""
+    rows = risk.reprice(gh.open_pr_snapshots(repo, exclude=exclude, known=known), old_cfg, new_cfg)
+    skipped = risk.unevaluated(old_cfg, new_cfg)
+    return risk.render_reprice(rows, skipped), any(r["stale"] for r in rows) or bool(skipped)
+
+
+def reprice_after(old_ref, repo=None) -> int:
+    """risk.json 合併之後：舊 ref 的設定 vs 預設分支的設定。0 沒有要處理的；1 有宣告要改或有沒評估的鍵換了；2 工具失敗。
+    只讀，不改任何 PR。疊鏈 PR 的 base 不是預設分支，這裡仍拿預設分支的設定算（限制見 DD-2026-1206 §3）。"""
+    if not REF.match(old_ref) or ".." in old_ref:
+        print(f"工具失敗：--reprice 的 ref 不合法：{old_ref!r}", file=sys.stderr)
+        return 2
+    try:
+        dbranch = gh.default_branch(repo)
+        text, stale = reprice_text(gh.load_risk_config(old_ref, repo), gh.load_risk_config(dbranch, repo), repo)
+    except Exception as e:  # noqa: BLE001 — 重算不了就是不知道誰被重新定價，回 2，不當成沒有
+        print(f"工具失敗：重算開著的 PR 失敗：{e}", file=sys.stderr)
+        return 2
+    print(text)
+    return 1 if stale else 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("pr", type=int, nargs="?")
@@ -88,7 +119,12 @@ def main(argv=None) -> int:
     ap.add_argument("--body-file")
     ap.add_argument("--files-file")
     ap.add_argument("--risk-file", default=".dev-standard/risk.json")
+    ap.add_argument("--reprice", metavar="OLD_REF", help="risk.json 改過之後，用這個 ref 的設定當舊版，重算所有開著的 PR")
     a = ap.parse_args(argv)
+    if a.reprice is not None:
+        if a.pr is not None or a.merge or a.ci or a.gate or a.body_file or a.files_file or a.base_dir:
+            ap.error("--reprice 只搭 --repo")
+        return reprice_after(a.reprice, a.repo)
     offline = bool(a.body_file or a.files_file)
     if offline and not (a.body_file and a.files_file):
         ap.error("離線模式要同時給 --body-file 與 --files-file")
@@ -123,6 +159,21 @@ def main(argv=None) -> int:
         return 0 if all(r.ok for r in results) else 1
     d = merge.decide(results, pr)
     print(merge.render(results, d))
+    if risk.RISK_FILE in pr.files and not pr.bootstrap:
+        try:
+            try:
+                new_cfg = gh.load_risk_config(pr.head_sha, a.repo)
+            except gh.RiskMissing:
+                if risk.RISK_FILE not in gh.pr_removed(pr.number, a.repo):
+                    raise                                   # head 讀不到又不是本 PR 刪的：讀錯，不猜
+                new_cfg = None
+            if new_cfg is None:
+                print("\n重算開著的 PR：本 PR 刪掉了 risk.json，合併後所有 PR 的檢查都會是工具失敗，沒有新級數可算。")
+            else:
+                print("\n" + reprice_text(pr.cfg, new_cfg, a.repo, exclude=pr.number, known=pr.other_pr_files)[0])
+        except Exception as e:  # noqa: BLE001 — 印不出受影響的 PR 就不能讓人以為沒有
+            print(f"工具失敗：重算開著的 PR 失敗：{e}", file=sys.stderr)
+            return 2
     if d.action != "merge":
         return 1 if a.merge or any(not r.ok for r in results) else 0
     cmd = merge.merge_command(pr.number, pr.head_sha)

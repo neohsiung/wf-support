@@ -1,5 +1,5 @@
 #!/bin/sh
-# 由 dev-standard v0.23.2 產生，請勿手改；要改請改 dev-standard 的 components/hooks，再跑 sync.py update
+# 由 dev-standard v0.24.0 產生，請勿手改；要改請改 dev-standard 的 components/hooks，再跑 sync.py update
 # pre-push.sh — 擋三件事：推保護分支、推 PR 已合併的分支、repo 自己的檢查（pre-push.d）
 # 來由：litov#25→#34（2026-10-25）、dev-standard §1；hermes 的逾時／只查 origin／排除 fork、investment-advisor 的保護分支與
 #   pre-push.d（neohsiung/dev-standard#18）。
@@ -64,15 +64,19 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     echo "⚠️  pre-push：找不到 gh，沒檢查 ${branch} 的 PR 是否已合併" >&2
     continue
   fi
-  : > "$out"; : > "$err"; reason=""
+  : > "$out"; : > "$err"; reason=""; rm -f "$tmp/timedout"     # 清掉上一個分支留的逾時標記
   "$GH" pr list --head "$branch" --state merged --json number,isCrossRepository \
     --jq '.[] | select(.isCrossRepository | not) | .number' >"$out" 2>"$err" &
   pid=$!
-  ( sleep "$TMO"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+  # 逾時看標記，不看看門狗還在不在：它殺完 gh 到自己結束之間，主程序可能已經走到下面（#469）
+  # 標記用 true 寫：「:」是特殊內建，重導向失敗會讓子 shell 直接退出，gh 就沒人殺
+  ( sleep "$TMO"; kill -0 "$pid" 2>/dev/null && true >"$tmp/timedout"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
   watcher=$!
   wait "$pid" 2>/dev/null                        # 被看門狗殺掉時，bash 的 job 通知不印出來
   rc=$?
-  if kill "$watcher" 2>/dev/null; then wait "$watcher" 2>/dev/null; else reason="逾時 ${TMO} 秒"; fi
+  # 收看門狗用 KILL：它剛 fork、還沒丟掉繼承的 TERM trap 時，dash 會吃掉 TERM，push 就等滿時限（#476）
+  { kill -9 "$watcher"; wait "$watcher"; } 2>/dev/null   # 大括號：兩步的訊息（含 bash 的 job 通知）都不印
+  [ -e "$tmp/timedout" ] && reason="逾時 ${TMO} 秒"
   merged=$(cat "$out")
   [ -z "${reason:-}" ] && reason=$(head -n 1 "$err")
   if [ $rc -ne 0 ]; then

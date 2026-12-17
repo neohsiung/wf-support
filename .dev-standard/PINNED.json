@@ -1,32 +1,32 @@
 {
-  "version": "0.23.2",
-  "sha256": "68bf98e2c6d695b7b90c83b9d9b67921fdd8c0d083371e5d0a7e017775b78197",
+  "version": "0.24.0",
+  "sha256": "df46df94b1846b019673754a8b867c030d97b0deab5e436187b7a93ee227a748",
   "components": {
     "hooks": {
       "files": {
-        ".githooks/pre-commit": "5384b6e37590d3f9e3532186fd5d3755e1247097e6e2fbf8b326b09031741b8b",
-        ".githooks/pre-push": "779b20fb469ccdb30f23114569a3fc965caa626631e1d4079b0d07fa0482941f"
+        ".githooks/pre-commit": "acfb8800118bc23ef933656321c0015e6250866e7f996e352afbd3fbd199b1e3",
+        ".githooks/pre-push": "b084a4e40258dbfe610fc52dae8ea9325e471598f202bc0ce67d1cd861c6378b"
       }
     },
     "wt": {
       "files": {
-        ".dev-standard/bin/wt.sh": "42c38966d941b1d5e30202a146c0760dcb124b6c76b797495825d78dd704d535"
+        ".dev-standard/bin/wt.sh": "3b992be8bdb006c9244f1572e975c21ac456c1b5f3cd66e6310698595c80cf51"
       }
     },
     "pr-template": {
       "files": {
-        ".github/pull_request_template.md": "c5cc6b45ab96499a1e71008900a7e153225926e081b9615a09ca1a163ba90064"
+        ".github/pull_request_template.md": "dee92324c18b94a9eef0ffc5c215f21b2999293aaa30f4671809c2d29165d9e2"
       }
     },
     "pr-checks": {
       "files": {
-        ".dev-standard/bin/pr_checks/__init__.py": "64e73db8a1d8d5ab3a71f8a0990f3e2cc0240e75b4e2f6c97ba608e18a4a56a4",
-        ".dev-standard/bin/pr_checks/risk.py": "e318f341c41da4bcca06a856918ce32eeb0a95016fb25b05d5692f8224be963e",
-        ".dev-standard/bin/pr_checks/checks.py": "38c7f8494072a9ca90ff4e16c065711d7dbf680c0012529588467ab6b60300af",
-        ".dev-standard/bin/pr_checks/merge.py": "e5ae5d35da992e56a5dcd325404dad028aedb7c6af241351d2fec21a80c77271",
-        ".dev-standard/bin/pr_checks/gh.py": "d88515ddcaa19ebe75d81913ada016ca835b2d72ff1265f884ff36fdf91cf4fe",
-        ".dev-standard/bin/pr_checks/run.py": "c17823f92e7b5698177eb8c5999b78bca13c92d31aebdb4457ed2e4b47520df2",
-        ".github/workflows/pr-checks.yml": "e3ac7252685cc29fef268356f1b29b28952f48f6e5c9bbed5e3aaa62037a2e61"
+        ".dev-standard/bin/pr_checks/__init__.py": "6fe7f676fd15ea0bc0d56e293770eb5cca5ac422727f73d6ccd77f6a3bcf243e",
+        ".dev-standard/bin/pr_checks/risk.py": "d6f79120f3063845f94890ecb1a58c9086e75c7626b256223fdf40238754c400",
+        ".dev-standard/bin/pr_checks/checks.py": "ded6cb8e0b301b254be3a4af83e347687daa490cb4223822c0ce58c5d16e9e86",
+        ".dev-standard/bin/pr_checks/merge.py": "554d0a2bf6440303aca874683f05c90907c0312df12e10714d59f4365e19cfb9",
+        ".dev-standard/bin/pr_checks/gh.py": "621b8cb9cbeda47376c4f5bc2637541a1bc372120853c70b60e90b9c2b1622bb",
+        ".dev-standard/bin/pr_checks/run.py": "1d62a3ca5b8c5f947964befdf8164a9ae6945dbc0c9558d9ef3ac3ed47c968e0",
+        ".github/workflows/pr-checks.yml": "623ff99609d5c69ecfcb6433b079a5b4d396bd9187e2d22fcdb28f5083865d02"
       }
     }
   }

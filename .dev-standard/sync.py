@@ -13,8 +13,8 @@
                                                                               （--no-local：不看 core.hooksPath——它是本機狀態，CI 新 clone 一定是空的）
   python3 .dev-standard/sync.py wire [--dry-run] [--force-hookspath]                              把已裝的元件掛上：core.hooksPath、.claude/settings.json 的 hooks（冪等，先備份 .bak）
   python3 <dev-standard>/tools/sync.py wire-global [--dry-run] [--home <路徑>]
-                                                                              把全域 hook（components/loopback-hooks）掛進 ~/.claude：hooks/dev-standard/ 建 symlink 指到這個 checkout，
-                                                                              settings.json 併四個 hook entry（冪等、先寫 .bak、壞 JSON 不動），並把 top-level model 設成 sonnet
+                                                                              把全域 hook（components/loopback-hooks，加上 components/guard 的 guard.py）掛進 ~/.claude：hooks/dev-standard/ 建 symlink 指到這個 checkout，
+                                                                              settings.json 併 hook entry（冪等、先寫 .bak、壞 JSON 不動），並把 top-level model 設成 sonnet
   python3 .dev-standard/sync.py status [--from <dev-standard>] 本 repo 釘的版本落後上游多少
   python3 <dev-standard>/tools/sync.py report <repo> <repo> …                列出各 repo overlay 段落，標出回填候選（只列不判）
   python3 <dev-standard>/tools/sync.py shadow [--from <dev-standard>] [--repo <路徑>]
@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import datetime
 import difflib
+import fnmatch
 import hashlib
 import json
 import os
@@ -609,6 +610,8 @@ def cmd_update(repo: Path, src: Path, adopt: bool = False, dry_run: bool = False
         print(f"--adopt：{len(conflicts)} 個檔已備份到 {bd.relative_to(repo)}（不要 commit 它）：" + "、".join(conflicts))
     vd.mkdir(exist_ok=True)
     old = old_pin.get("version")
+    rules_moved = rules_changed(repo, old_pin, std) if old_pin else None      # 要在覆寫 repo 內的複本之前算
+    content_moved = bool(old_pin) and old_pin.get("upstream_sha256", old_pin.get("sha256")) != _sha(std)
     single = is_single(cfg)
     vendored = strip_rules(std) if single else std              # single-source：repo 內的複本不收精簡版
     (vd / "STANDARD.md").write_text(vendored, encoding="utf-8")
@@ -624,7 +627,14 @@ def cmd_update(repo: Path, src: Path, adopt: bool = False, dry_run: bool = False
     (vd / "PINNED.json").write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
     if not (vd / "config.json").exists():
         (vd / "config.json").write_text(json.dumps(DEFAULT_CONFIG, indent=2) + "\n", encoding="utf-8")
-    print(f"釘版本：{old or '（無）'} → {version}")
+    if old == version and rules_moved:
+        print(f"版本號不變（v{version}），規則內容已更新：上游改了規則沒升版，下游這份跟著變")
+    elif old == version and content_moved:
+        print(f"版本號不變（v{version}），STANDARD.md 內文已更新，精簡版規則沒變")
+    elif old == version:
+        print(f"版本與內容都沒變（v{version}）")
+    else:
+        print(f"釘版本：{old or '（無）'} → {version}")
     rc = cmd_render(repo, block=agent_block(std) if single else None)
     if is_shadow(cfg):
         for e in shadow_setup(repo, src, version):
@@ -639,6 +649,7 @@ def cmd_update(repo: Path, src: Path, adopt: bool = False, dry_run: bool = False
     if any(n in SETTINGS_WIRES or n == "hooks" for n in installed(repo)):
         print("提醒：hooks／guard／green-gate 要掛上才會生效，跑 python3 .dev-standard/sync.py wire"
               "（--dry-run 先看會改什麼）；sync.py check 會檢查有沒有掛")
+    print_r3_gate_policy_notes(repo)              # 只警告，不改 rc：政策是 GitHub 端的安全設定，由人建立
     return rc
 
 
@@ -815,7 +826,7 @@ def cmd_shadow(repo: Path, src: Path) -> int:
 
 HOOKS_PATH = ".githooks"
 SETTINGS_REL = ".claude/settings.json"
-GUARD_MATCHER = "Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob"
+GUARD_MATCHER = "Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|mcp__.*(?:pull|merge)_request.*"
 # 元件 → (settings.json 的事件, 要掛的 entry, 用來辨識「已經掛了」的檔名)。順序固定，輸出才穩定。
 SETTINGS_WIRES = {
     "guard": ("PreToolUse", {"matcher": GUARD_MATCHER, "hooks": [
@@ -980,6 +991,113 @@ def foreign_git_hooks(repo: Path) -> list:
     return out
 
 
+# ── r3-gate 在公開 repo 的前提：Actions 事件政策（DD-2026-1205-r3-gate-public-repo-policy） ──────────
+# GitHub 自 2026-12-02 起，公開 repo 預設不跑 pull_request_target，r3-gate 會 startup_failure、required check 永遠紅。
+# 修法是 repo 層的 Actions 事件政策，只對 r3-gate.yml 放行。它是安全設定：這裡只查、只印指令，不建立。
+R3_GATE_WORKFLOW = ".github/workflows/r3-gate.yml"
+ACTIONS_POLICY_API_VERSION = "2026-03-10"
+R3_POLICY_PAYLOAD = {
+    "name": "allow-pull-request-target-r3-gate",
+    "enforcement": "active",
+    "conditions": {"workflow_path": {"include": [R3_GATE_WORKFLOW], "exclude": []}},
+    "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target"]}}],
+}
+GH_TIMEOUT = 20
+GITHUB_NWO_RE = re.compile(r"github\.com[:/]+([^/\s]+)/([^/\s]+?)(?:\.git)?/*$")
+
+
+def github_nwo(url: str) -> str:
+    """origin 網址（https、git@…:、ssh://）取 owner/repo；不是 GitHub 回空字串。"""
+    m = GITHUB_NWO_RE.search(url.strip())
+    return f"{m.group(1)}/{m.group(2)}" if m else ""
+
+
+def policy_allows_r3_gate(policy: dict) -> bool:
+    """單筆政策（GET .../actions/policies/<id> 的回應）有沒有對 r3-gate.yml 放行 pull_request_target。"""
+    if not isinstance(policy, dict) or policy.get("enforcement") != "active":
+        return False
+    wp = ((policy.get("conditions") or {}).get("workflow_path") or {})
+    inc, exc = wp.get("include") or [], wp.get("exclude") or []
+    if not any(fnmatch.fnmatchcase(R3_GATE_WORKFLOW, p) for p in inc if isinstance(p, str)):
+        return False
+    if any(fnmatch.fnmatchcase(R3_GATE_WORKFLOW, p) for p in exc if isinstance(p, str)):
+        return False
+    return any(isinstance(r, dict) and r.get("type") == "restrict_action_events"
+               and "pull_request_target" in ((r.get("parameters") or {}).get("allowed_events") or [])
+               for r in policy.get("rules") or [])
+
+
+def r3_policy_command(nwo: str) -> str:
+    """給人執行的建立指令（heredoc 從 stdin 餵 payload）。內容由 R3_POLICY_PAYLOAD 產生，文件的那份由測試比對。"""
+    body = json.dumps(R3_POLICY_PAYLOAD, indent=2)
+    return (f'gh api -X POST -H "X-GitHub-Api-Version: {ACTIONS_POLICY_API_VERSION}" '
+            f"repos/{nwo}/actions/policies --input - <<'EOF'\n{body}\nEOF")
+
+
+def _gh_json(repo: Path, args: list):
+    """跑 gh 並解析 JSON。回 (資料, None) 或 (None, 錯誤說明)；gh 不在、非 0、逾時、壞 JSON 都是錯誤，不吞掉。"""
+    gh = os.environ.get("DEV_GH") or "gh"
+    try:
+        r = subprocess.run([gh, *args], cwd=str(repo), capture_output=True, text=True, timeout=GH_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, f"gh {' '.join(args[:2])} 失敗：{e}"
+    if r.returncode != 0:
+        return None, f"gh {' '.join(args[:2])} 回 {r.returncode}：{(r.stderr or r.stdout).strip()[:200]}"
+    try:
+        return json.loads(r.stdout), None
+    except ValueError:
+        return None, f"gh {' '.join(args[:2])} 回的不是 JSON：{r.stdout.strip()[:80]!r}"
+
+
+def r3_gate_policy_notes(repo: Path) -> list:
+    """裝了 r3-gate、origin 在 GitHub 才查。回 [(級別, 訊息)]，級別是 "warn" 或 "info"。
+    四種結果分開講：不是公開 repo（安靜）、有政策（info）、沒有政策（warn＋指令）、查不了（warn＋指令，不當成有）。"""
+    if "r3-gate" not in installed(repo):
+        return []
+    nwo = github_nwo(_git(repo, "remote", "get-url", "origin").stdout)
+    if not nwo:
+        return []
+    # 明指 origin 的 owner/repo：不帶參數的 gh repo view 在 fork 會挑 upstream，查到別的 repo
+    view, err = _gh_json(repo, ["repo", "view", nwo, "--json", "visibility,nameWithOwner"])
+    fix = ("由有 admin 權限的人執行下面的指令建立政策（只放行 r3-gate.yml 這一支，理由見 "
+           "dev-standard 的 components/r3-gate/README.md）：\n" + r3_policy_command(nwo))
+    if err or not isinstance(view, dict) or not view.get("visibility"):
+        return [("warn", f"無法確認 repo 是不是公開的（{err or '回應缺 visibility'}）。"
+                         f"公開 repo 的 r3-gate 需要 Actions 事件政策放行 pull_request_target，否則 startup_failure。\n" + fix)]
+    if str(view["visibility"]).upper() != "PUBLIC":
+        return []
+    hdr = ["-H", f"X-GitHub-Api-Version: {ACTIONS_POLICY_API_VERSION}"]
+    base = f"repos/{nwo}/actions/policies"
+    listing, err = _gh_json(repo, ["api", *hdr, base + "?per_page=100"])
+    pols = listing.get("policies") if isinstance(listing, dict) else None
+    if err or not isinstance(pols, list):
+        return [("warn", f"無法確認 {nwo} 有沒有放行 r3-gate 的 Actions 事件政策（{err or '回應缺 policies'}）；"
+                         "讀政策可能要 admin 權限。公開 repo 沒有這條政策，r3-gate 會 startup_failure，required check 永遠紅。\n" + fix)]
+    errors = []
+    for summary in pols:
+        pid = summary.get("id") if isinstance(summary, dict) else None
+        detail, err = _gh_json(repo, ["api", *hdr, f"{base}/{pid}"])   # 列表沒有 conditions／rules，要逐筆讀
+        if err:
+            errors.append(f"政策 {pid}：{err}")                        # 先記下，後面那筆可能就是要找的
+        elif policy_allows_r3_gate(detail):
+            return [("info", f"r3-gate：{nwo} 是公開 repo，已有 Actions 事件政策 {pid}"
+                              f"（{detail.get('name', '')}）放行 {R3_GATE_WORKFLOW} 的 pull_request_target")]
+    if errors:
+        return [("warn", f"無法確認 {nwo} 有沒有放行 r3-gate 的 Actions 事件政策，有幾筆讀不到（{'；'.join(errors)}）。\n" + fix)]
+    return [("warn", f"{nwo} 是公開 repo，沒有找到對 {R3_GATE_WORKFLOW} 放行 pull_request_target 的 repo 層 Actions 事件政策。"
+                     "GitHub 自 2026-12-02 起擋公開 repo 的 pull_request_target，r3-gate 會 startup_failure，"
+                     "設成 required check 後每個 PR 都合不了。政策若設在 org 層，這裡查不到，確認過可以忽略。\n" + fix)]
+
+
+def print_r3_gate_policy_notes(repo: Path) -> None:
+    for level, msg in r3_gate_policy_notes(repo):
+        if level == "warn":
+            bar = "!" * 72
+            print(f"{bar}\n警告（r3-gate）：{msg}\n{bar}", file=sys.stderr)
+        else:
+            print(msg)
+
+
 def cmd_wire(repo: Path, dry_run: bool = False, force_hookspath: bool = False) -> int:
     """把已安裝的元件掛進 git 與 .claude/settings.json。冪等：跑兩次跟跑一次一樣。不刪使用者原有的任何 entry。"""
     names = installed(repo)
@@ -1020,13 +1138,33 @@ def cmd_wire(repo: Path, dry_run: bool = False, force_hookspath: bool = False) -
             print(f"已更新 {SETTINGS_REL}（原檔備份在 {SETTINGS_REL}.bak）")
     for msg in problems:
         print(f"未掛載：{msg}")
+    print_r3_gate_policy_notes(repo)
     return 1 if problems else 0
 
 
 GLOBAL_HOOK_DIR = ".claude/hooks/dev-standard"
 GLOBAL_COMPONENT = "loopback-hooks"
+# 全域 guard：同一份 components/guard/guard.py，不另複製。guard 仍是 repo 元件（update 照裝），這裡只多建一條全域 symlink。
+GLOBAL_GUARD = ("guard", "guard.py")
+# 全域只掛三類（憑證值、憑證檔、主幹）用得到的工具：沒有 Grep|Glob（全域模式不管搜尋路徑）、沒有 MCP 的 PR 更新工具（那是 ready_gate）
+GLOBAL_GUARD_MATCHER = "Bash|Edit|Write|MultiEdit|NotebookEdit|Read"
 GLOBAL_MODEL = "sonnet"
 REPLACE_MODEL = "opusplan"
+
+
+def guard_global_entry(base: str) -> tuple:
+    """全域 guard 的 settings entry（DD-2026-1224-global-guard）。回 (group, marker)。
+
+    不能用其他全域 hook 的 `|| exit 1`：那會把 guard 真正的 exit 2（擋）也吞成 1（放行）。
+    改成先驗檔案在不在：不在（checkout 搬走、symlink 懸空）就印一行、exit 1（不擋，使用者看得到），免得所有專案的
+    所有工具呼叫一起卡死；在就 exec，結束碼原樣交給 Claude Code。帶 `--global`：guard.py 只跑憑證與主幹三類，
+    不讀 guard.json，也不做 ready_gate、護欄設定檔保護、worktree 基底檢查（使用者：挑必要的就好，不要過度）。"""
+    path = f"{base}/{GLOBAL_HOOK_DIR}/{GLOBAL_GUARD[1]}"
+    # 大括號必要：全形字元緊接 $f 時，macOS 的 sh（bash 3.2）會把它的第一個位元組當成變數名的一部分，路徑就消失了
+    cmd = (f'f="{path}"; [ -f "$f" ] || {{ echo "guard（全域）：找不到 ${{f}}，這次沒有硬底線保護；'
+           f'在 dev-standard checkout 跑 python3 tools/sync.py wire-global 重建" >&2; exit 1; }}; exec python3 "$f" --global')
+    group = {"matcher": GLOBAL_GUARD_MATCHER, "hooks": [{"type": "command", "command": cmd, "timeout": 30}]}
+    return group, f"hooks/dev-standard/{GLOBAL_GUARD[1]}"
 
 
 def global_wires(base: str) -> dict:
@@ -1045,24 +1183,33 @@ def global_wires(base: str) -> dict:
     for key, event, script, timeout, matcher in (
             ("dispatch-gate", "PreToolUse", "dispatch_gate.py", 10, "Agent|Task"),
             ("correction-nudge", "UserPromptSubmit", "correction_nudge.py", 10, None),
+            # 換手門檻：同一支腳本掛兩個事件，腳本看 hook_event_name 分流（DD-2026-1209-handoff-work-threshold）
+            ("context-gate-prompt", "UserPromptSubmit", "context_gate.py", 15, None),
+            ("context-gate-stop", "Stop", "context_gate.py", 15, None),
             ("gate-fail-nudge", "PostToolUse", "gate_fail_nudge.py", 10, "Bash"),
             # Bash 結束碼非 0 時 Claude Code 可能走 PostToolUseFailure 而不是 PostToolUse，兩個都掛，腳本兩種形狀都認
             ("gate-fail-nudge-failure", "PostToolUseFailure", "gate_fail_nudge.py", 10, "Bash"),
-            ("loopback-stop", "Stop", "loopback_stop.py", 15, None)):
+            ("loopback-stop", "Stop", "loopback_stop.py", 15, None),
+            ("verify-stop", "Stop", "verify_stop.py", 20, None)):
         group, marker = entry(script, timeout, matcher)
         out[key] = (event, group, marker)
+    guard_group, guard_marker = guard_global_entry(base)
+    out["guard-global"] = ("PreToolUse", guard_group, guard_marker)
     return out
 
 
 def plan_global_links(src: Path, home: Path) -> tuple:
     """回 (要建或換的 [(連結, 目標)], 衝突清單)。已經指對的略過；指到別處的 symlink 換掉；同名的真實檔案不蓋。"""
     d, man = load_manifest(src, GLOBAL_COMPONENT)
+    gd, _gman = load_manifest(src, GLOBAL_GUARD[0])
+    sources = [(GLOBAL_COMPONENT, d / _safe_rel(f.get("src", ""), "src"), _safe_rel(f.get("dst", ""), "dst"))
+               for f in man["files"]]
+    sources.append((GLOBAL_GUARD[0], gd / GLOBAL_GUARD[1], f"{GLOBAL_HOOK_DIR}/{GLOBAL_GUARD[1]}"))
     todo, conflicts = [], []
-    for f in man["files"]:
-        link = home / _safe_rel(f.get("dst", ""), "dst")
-        target = d / _safe_rel(f.get("src", ""), "src")
+    for comp, target, dst in sources:
+        link = home / dst
         if not target.is_file():
-            raise SystemExit(f"元件「{GLOBAL_COMPONENT}」的來源檔不存在：{target}")
+            raise SystemExit(f"元件「{comp}」的來源檔不存在：{target}")
         if link.is_symlink():
             if os.readlink(link) != str(target):
                 todo.append((link, target))
@@ -1157,15 +1304,79 @@ def cmd_check(repo: Path, local: bool = True) -> int:
     return 0
 
 
+def pin_rules_sha(pin: dict, std_text: str):
+    """釘的精簡版規則的 sha（純函式）。single-source 讀 PINNED 的 rules_sha256；舊版面從 repo 內 STANDARD.md 全文算。算不出來回 None。
+
+    fleet.py、adoption_audit.py 沿用這支，不各寫一份。"""
+    if pin.get("rules_sha256"):
+        return pin["rules_sha256"]
+    if not std_text or RULES_PLACEHOLDER in std_text:
+        return None
+    try:
+        return _sha(agent_block(std_text))
+    except SystemExit:
+        return None
+
+
+def pinned_rules_sha(repo: Path, pin: dict):
+    """本 repo 目前帶的精簡版規則的 sha；算不出來回 None。"""
+    return pin_rules_sha(pin, _read(repo / VENDOR_DIR / "STANDARD.md"))
+
+
+def content_drift(pin: dict, local_std: str, up_std: str):
+    """版本號相同時，下游釘的內容跟上游比（純函式）。回 "same"｜"rules"（精簡版規則不同）｜"body"（只有內文不同）｜None（算不出，不猜）。
+
+    比的是 PINNED 的 upstream_sha256（沒有就用 sha256）對上游 STANDARD.md 全文的 sha；不同再分規則或內文。DD-2026-1214。"""
+    pinned_sha = pin.get("upstream_sha256", pin.get("sha256"))
+    if not pinned_sha or not up_std:
+        return None
+    if pinned_sha == _sha(up_std):
+        return "same"
+    mine = pin_rules_sha(pin, local_std)
+    try:
+        theirs = _sha(agent_block(up_std))
+    except SystemExit:
+        return None
+    if mine is None:
+        return None
+    return "rules" if mine != theirs else "body"
+
+
+def unreleased_count(src: Path):
+    """上游 CHANGELOG.md「未發版」一節的條數（以 `- ` 開頭的行）。沒有檔或沒有這一節回 None。"""
+    lines = _read(src / "CHANGELOG.md").splitlines()
+    start = next((i for i, ln in enumerate(lines) if ln.startswith("## 未發版")), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return sum(1 for ln in lines[start + 1:end] if ln.startswith("- "))
+
+
+def rules_changed(repo: Path, pin: dict, up_std: str):
+    """本 repo 帶的精簡版規則跟上游的是否不同；本機這份算不出來回 None（不猜）。"""
+    mine = pinned_rules_sha(repo, pin)
+    return None if mine is None else mine != _sha(agent_block(up_std))
+
+
 def cmd_status(repo: Path, src: Path) -> int:
     src = src.expanduser().resolve()
     up_v = _read(src / "VERSION").strip()
-    up_sha = _sha(_read(src / "STANDARD.md"))
+    up_std = _read(src / "STANDARD.md")
     pin = pinned(repo)
-    if pin.get("upstream_sha256", pin.get("sha256")) == up_sha:      # single-source 的複本不是上游全文，另釘上游 sha
+    content = content_drift(pin, _read(repo / VENDOR_DIR / "STANDARD.md"), up_std)      # 判準與 fleet.py、adoption_audit.py 共用
+    if content == "same":
         print(f"跟上游一致（v{up_v}）")
         return 0
-    print(f"落後上游：本 repo v{pin.get('version')}，上游 v{up_v}。跑 update --from {src} 並看 CHANGELOG")
+    if pin.get("version") != up_v:
+        print(f"落後上游：本 repo v{pin.get('version')}，上游 v{up_v}。跑 update --from {src} 並看 CHANGELOG")
+        return 0
+    # 版本號相同、內容不同：上游改了還沒升版（升版由 steward 統一做，見 CHANGELOG「未發版」）。不能寫成「v 落後 v」。
+    what = {"rules": "精簡版規則不同：上游改了規則，版本號還沒升",
+            "body": "精簡版規則沒變，只有 STANDARD.md 其他內文不同",
+            None: "本機這份算不出精簡版規則，無法判斷規則有沒有變"}[content]
+    n = unreleased_count(src)
+    note = f"；上游 CHANGELOG 未發版 {n} 條" if n else ""
+    print(f"落後上游：版本號相同（v{up_v}），但{what}{note}。跑 update --from {src} 同步")
     return 0
 
 

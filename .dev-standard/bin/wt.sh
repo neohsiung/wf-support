@@ -1,10 +1,10 @@
 #!/bin/bash
-# 由 dev-standard v0.23.2 產生，請勿手改；要改請改 dev-standard 的 components/wt，再跑 sync.py update
+# 由 dev-standard v0.24.0 產生，請勿手改；要改請改 dev-standard 的 components/wt，再跑 sync.py update
 # wt.sh — 一個任務一個 worktree（來由：hermes scripts/dev/wt.sh，DD-2026-1008-agent-workflow）
 #
 #   wt.sh new <branch> [base]    從 base（預設：origin/HEAD 指的分支；沒有 origin 時用本機 main 或 master）開 <WT_ROOT>/<branch>；已在連結 worktree 的任務分支上就沿用
 #   wt.sh list
-#   wt.sh rm <branch> [--force]  移除 worktree 與本地分支（未合進預設基底的要 --force）
+#   wt.sh rm <branch> [--force]  移除 worktree 與本地分支（未合進預設基底的要 --force）；母資料夾變空就一併刪
 #
 # 為什麼：在主要 checkout 上切分支，會讓正在跑的東西（cron、dev server、另一個 session）踩到別的版本，
 # 兩個 session 的改動也會混在同一棵樹（hermes 2026-10-08 實際發生）。
@@ -24,6 +24,8 @@ if [ -f "$REPO/.dev-standard/wt.env" ]; then
   . "$REPO/.dev-standard/wt.env"
 fi
 WT_ROOT="${DEV_WT_ROOT:-$(dirname "$REPO")/$(basename "$REPO")-wt}"
+# 去掉結尾斜線（/ 本身保留）：寫成 link/ 時 [ -L ] 會跟著 symlink 走，rm 的清理會誤刪 symlink 指向的目錄（#398）
+while [ "$WT_ROOT" != / ] && [ "${WT_ROOT%/}" != "$WT_ROOT" ]; do WT_ROOT="${WT_ROOT%/}"; done
 
 # 預設基底：有 origin 就 fetch 後讀 origin/HEAD，讀不到再試 origin/main、origin/master；
 # 沒有 origin 就用本機 main、master。都找不到就報錯，不猜。
@@ -90,7 +92,15 @@ case "$cmd" in
       fi
     fi
     git -C "$REPO" worktree remove ${force:+--force} "$dir"
-    git -C "$REPO" branch -D "$branch" >/dev/null && echo "✅ 已移除 $dir 與本地分支 $branch"
+    # 單獨一行：branch -D 失敗要讓 set -e 中止，不能接 && 再被後面的指令蓋成成功
+    git -C "$REPO" branch -D "$branch" >/dev/null
+    echo "✅ 已移除 $dir 與本地分支 $branch"
+    # 母資料夾變空就一併刪掉；留著空的 <repo>-wt 會被工作區版面檢查當成未定義資料夾（#398）。
+    # 只刪 WT_ROOT 這一層，裡面還有別的 worktree 或檔案就保留；symlink 不動。rmdir 失敗照 set -e 報錯，不吞。
+    if [ -d "$WT_ROOT" ] && [ ! -L "$WT_ROOT" ] && [ -z "$(ls -A "$WT_ROOT")" ]; then
+      rmdir "$WT_ROOT"
+      echo "✅ 母資料夾 ${WT_ROOT} 已空，一併移除"
+    fi
     ;;
   *) sed -n '2,15p' "$0"; exit 2 ;;
 esac

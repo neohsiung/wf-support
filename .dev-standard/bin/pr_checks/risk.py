@@ -1,4 +1,4 @@
-# 由 dev-standard v0.23.2 產生，請勿手改；要改請改 dev-standard 的 components/pr-checks，再跑 sync.py update
+# 由 dev-standard v0.24.0 產生，請勿手改；要改請改 dev-standard 的 components/pr-checks，再跑 sync.py update
 """風險級：依改動路徑算出「至少是哪一級」，並解析 PR 第一行宣告。純函式，不碰網路。
 
 規則（STANDARD.md 風險級合併表）：
@@ -174,3 +174,61 @@ def check(paths, body: str, cfg: dict, classifier_level=None) -> tuple:
         return False, f"PR 第一行寫 {declared}，依路徑應至少為 {computed}：{why}"
     note = "" if declared == computed else f"（宣告 {declared} 高於算出的 {computed}，保守，放行）"
     return True, f"風險級 {effective(declared, computed)}{note}"
+
+
+def reprice(open_prs: dict, old_cfg: dict, new_cfg: dict) -> list:
+    """risk.json 改了之後，哪些開著的 PR 的級數跟著變。純函式。
+
+    open_prs：{編號: (改動檔, 內文)}。只列「改動檔裡有路徑在新舊設定下級數不同」的 PR。
+    只看路徑樣式（含內建 R2、工具路徑）；classifier 不重跑。classifier 或其他非樣式的鍵換了，由 unevaluated 列出，
+    render_reprice 會明說「未重跑／未評估」，不說「沒有受影響」。
+    stale＝新算出的級高於第一行宣告（或沒宣告）：不改宣告，檢查 2 會紅、合併會被拒。"""
+    rows = []
+    for number in sorted(open_prs):
+        files, body = open_prs[number]
+        paths = [(norm(p), classify_path(p, old_cfg), classify_path(p, new_cfg)) for p in files if p.strip()]
+        moved = [t for t in paths if t[1] != t[2]]
+        if not moved:
+            continue
+        declared = declared_level(body or "")
+        new = classify(files, new_cfg)[0]
+        rows.append({"number": number, "declared": declared, "old": classify(files, old_cfg)[0], "new": new,
+                     "paths": moved, "stale": declared is None or ORDER.index(declared) < ORDER.index(new)})
+    return rows
+
+
+# 不影響路徑樣式判級、reprice 也不評估的鍵。換了就要明說，不能讓「沒有受影響」蓋過去。
+UNEVALUATED_KEYS = ("classifier", "forbidden", "trusted_authors", "require_issue_ref", "ci_ignore")
+
+
+def unevaluated(old_cfg: dict, new_cfg: dict) -> list:
+    """新舊設定之間換了、但 reprice 沒有評估的鍵。"""
+    return [k for k in UNEVALUATED_KEYS if old_cfg.get(k) != new_cfg.get(k)]
+
+
+def render_reprice(rows: list, skipped=()) -> str:
+    """給人讀的重算結果：每個受影響的 PR 一行「宣告 → 新算出」，要改宣告的附下一步。
+    skipped（unevaluated 的結果）非空時，不說「沒有受影響」，改列出沒評估的鍵與下一步。"""
+    head = "重算開著的 PR（risk.json 的級數變了）："
+    notes = []
+    if "classifier" in skipped:
+        notes.append("- classifier 換了：各開著的 PR 的 classifier 判定未重跑，請各自重跑 `run.py <PR>`。")
+    other = [k for k in skipped if k != "classifier"]
+    if other:
+        notes.append("- 另有非級數的鍵改了，未評估：" + "、".join(other) + "；受影響的 PR 請各自重跑 `run.py <PR>`。")
+    if not rows:
+        if notes:
+            return "\n".join([head + "路徑樣式沒有讓開著的 PR 換級，但以下沒有評估：", *notes])
+        return head + "沒有開著的 PR 改到級數變動的路徑。"
+    lines = [head]
+    for r in rows:
+        why = "、".join(f"{p} {a}→{b}" for p, a, b in r["paths"][:5]) + ("…" if len(r["paths"]) > 5 else "")
+        todo = ""
+        if r["stale"]:
+            todo = f"；要改宣告：PR 第一行改成 {r['new']}"
+            if r["new"] == "R2":
+                todo += "，並補受信任作者的 `REVIEW: PASS <sha>`"
+            elif r["new"] == "R3":
+                todo += "，改由人合併"
+        lines.append(f"- #{r['number']} 宣告 {r['declared'] or '（無）'} → 新算出 {r['new']}（{why}{todo}）")
+    return "\n".join(lines + notes)
