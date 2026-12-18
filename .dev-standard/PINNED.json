@@ -1,11 +1,11 @@
 {
   "version": "0.24.0",
-  "sha256": "df46df94b1846b019673754a8b867c030d97b0deab5e436187b7a93ee227a748",
+  "sha256": "e148f3497fa322dd0b840c721346de42fb6d2705e718370457d0e2a76f670cbc",
   "components": {
     "hooks": {
       "files": {
         ".githooks/pre-commit": "acfb8800118bc23ef933656321c0015e6250866e7f996e352afbd3fbd199b1e3",
-        ".githooks/pre-push": "b084a4e40258dbfe610fc52dae8ea9325e471598f202bc0ce67d1cd861c6378b"
+        ".githooks/pre-push": "3c3462b6dc8e6a1e78321f59fd3090bc4386bc94872fe92e91d0b849b7473582"
       }
     },
     "wt": {
@@ -22,10 +22,10 @@
       "files": {
         ".dev-standard/bin/pr_checks/__init__.py": "6fe7f676fd15ea0bc0d56e293770eb5cca5ac422727f73d6ccd77f6a3bcf243e",
         ".dev-standard/bin/pr_checks/risk.py": "d6f79120f3063845f94890ecb1a58c9086e75c7626b256223fdf40238754c400",
-        ".dev-standard/bin/pr_checks/checks.py": "ded6cb8e0b301b254be3a4af83e347687daa490cb4223822c0ce58c5d16e9e86",
+        ".dev-standard/bin/pr_checks/checks.py": "f440113b77f04c11763af17f83083313acdc2625018b7c0948732be13bf4acd1",
         ".dev-standard/bin/pr_checks/merge.py": "554d0a2bf6440303aca874683f05c90907c0312df12e10714d59f4365e19cfb9",
-        ".dev-standard/bin/pr_checks/gh.py": "621b8cb9cbeda47376c4f5bc2637541a1bc372120853c70b60e90b9c2b1622bb",
-        ".dev-standard/bin/pr_checks/run.py": "1d62a3ca5b8c5f947964befdf8164a9ae6945dbc0c9558d9ef3ac3ed47c968e0",
+        ".dev-standard/bin/pr_checks/gh.py": "4db3fa85525ed53c1ba1b879bf0cd688bd94becab6f291affafff60a0783882e",
+        ".dev-standard/bin/pr_checks/run.py": "199469b68cae7e0c5adfc75ededbde95c812be06ff8133c78cef5434e995027c",
         ".github/workflows/pr-checks.yml": "623ff99609d5c69ecfcb6433b079a5b4d396bd9187e2d22fcdb28f5083865d02"
       }
     }

@@ -50,7 +50,7 @@ def repo_root() -> Path:
 
 def offline_pr(body_file, files_file, risk_file) -> checks.PR:
     body = Path(body_file).read_text(encoding="utf-8")
-    files = [l.strip() for l in Path(files_file).read_text(encoding="utf-8").splitlines() if l.strip()]
+    files = [ln.strip() for ln in Path(files_file).read_text(encoding="utf-8").splitlines() if ln.strip()]
     cfg = risk.load_config(json.loads(Path(risk_file).read_text(encoding="utf-8")))
     if risk.tool_changed(files, cfg):
         level = "R3"                                       # 改到檢查工具本身：不跑可能被改過的 classifier

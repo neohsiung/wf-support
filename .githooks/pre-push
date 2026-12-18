@@ -6,7 +6,10 @@
 #
 # 安裝：sync.py update 會放到 .githooks/pre-push；sync.py wire 設 core.hooksPath = .githooks
 #
-# ① 保護分支：main、master、release/* 不准推，也不准刪（任何 remote 都擋）。guard 只管 agent，人自己推時要靠這裡。
+# ① 保護分支：main、master、release/* 與「正在推的那個 remote 的預設分支」不准推，也不准刪（任何 remote 都擋）。
+#    預設分支讀本機的 refs/remotes/<remote>/HEAD（clone 時就有），不連網；預設分支叫 gh-pages 這類名字也照擋（dev-standard#574）。
+#    讀不到（沒有那個 ref、remote 是網址）就印警告、只擋固定清單，一次 push 只印一次；補法：git remote set-head <remote> -a。
+#    guard 只管 agent，人自己推時要靠這裡。
 #    刻意要推（例：救援）：DEV_ALLOW_PUSH_PROTECTED=1 git push …，會印出提醒。只有人能用；agent 被擋了不要自己加。
 # ② PR 已合併的分支不准再推：合併後再推的 commit 不會進 main，也沒有任何訊號。要補東西就從 main 開新分支、開新 PR。
 #    只對 origin 查；推到其他 remote 印警告略過（不拿錯的 repo 去查）。fork 開的同名分支（isCrossRepository）不算。
@@ -26,6 +29,7 @@ esac
 remote_name="$1"
 ZERO=0000000000000000000000000000000000000000
 status=0
+default_branch=""; default_read=0   # 預設分支：第一次碰到分支才讀（只推 tag 不需要）
 
 # 暫存檔都放同一個目錄，結束或被中斷時一起清掉。stdin 只能讀一次：先存起來，內建檢查與 pre-push.d 讀同一份
 tmp=$(mktemp -d) || { echo "❌ pre-push：mktemp 失敗，無法檢查，擋下" >&2; exit 1; }
@@ -40,18 +44,35 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     *) continue ;;
   esac
 
-  # ① 保護分支（推與刪都擋）
+  # 遠端預設分支：讀 refs/remotes/<remote>/HEAD（不連網）。讀不到就警告一次，只擋固定清單
+  if [ "$default_read" = 0 ]; then
+    default_read=1
+    # 不用 --short：有同名的本機分支或 tag（例 origin/gh-pages）時它會回 remotes/origin/gh-pages，剝不掉前綴
+    d=$(git symbolic-ref --quiet "refs/remotes/${remote_name}/HEAD" 2>/dev/null) || d=""
+    pfx="refs/remotes/${remote_name}/"
+    if [ -n "$d" ] && [ "${d#"$pfx"}" != "$d" ] && [ -n "${d#"$pfx"}" ]; then
+      default_branch="${d#"$pfx"}"
+    else
+      echo "⚠️  pre-push：讀不到 ${remote_name:-遠端} 的預設分支（refs/remotes/${remote_name:-<remote>}/HEAD），只擋 main、master、release/*；預設分支不叫這幾個名字的 repo 請先跑：git remote set-head ${remote_name:-origin} -a" >&2
+    fi
+  fi
+
+  # ① 保護分支（推與刪都擋）：固定清單，加上這個 remote 的預設分支
+  protected=""
   case "$branch" in
-    main|master|release/*)
-      if [ "${DEV_ALLOW_PUSH_PROTECTED:-}" = "1" ]; then
-        echo "⚠️  pre-push：${branch} 是保護分支，因 DEV_ALLOW_PUSH_PROTECTED=1 放行" >&2
-      else
-        echo "❌ pre-push：${branch} 是保護分支，不直接推或刪。改走分支與 PR：.dev-standard/bin/wt.sh new <type>/<描述>" >&2
-        echo "   （救援時由人執行 DEV_ALLOW_PUSH_PROTECTED=1 git push …；agent 被擋了不要自己加）" >&2
-        status=1
-      fi
-      continue ;;
+    main|master|release/*) protected="保護分支" ;;
   esac
+  [ -z "$protected" ] && [ -n "$default_branch" ] && [ "$branch" = "$default_branch" ] && protected="遠端 ${remote_name} 的預設分支"
+  if [ -n "$protected" ]; then
+    if [ "${DEV_ALLOW_PUSH_PROTECTED:-}" = "1" ]; then
+      echo "⚠️  pre-push：${branch} 是${protected}，因 DEV_ALLOW_PUSH_PROTECTED=1 放行" >&2
+    else
+      echo "❌ pre-push：${branch} 是${protected}，不直接推或刪。改走分支與 PR：.dev-standard/bin/wt.sh new <type>/<描述>" >&2
+      echo "   （救援時由人執行 DEV_ALLOW_PUSH_PROTECTED=1 git push …；agent 被擋了不要自己加）" >&2
+      status=1
+    fi
+    continue
+  fi
 
   [ "$local_sha" = "$ZERO" ] && continue          # 刪除一般分支不擋
 
