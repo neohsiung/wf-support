@@ -297,6 +297,51 @@ def is_ancestor(other_sha, head_sha, repo=None) -> bool:
     return st in ("ahead", "identical")
 
 
+RUN_URL = re.compile(r"/actions/runs/(\d+)/job/\d+")
+
+
+def _state(c) -> str:
+    return c.get("conclusion") or c.get("state") or "PENDING"
+
+
+def ci_entries(rollup, ignore, repo=None) -> list:
+    """rollup → [(名稱, 結論) 或 (名稱, 結論, CIRun)]。
+    只有同一個 (workflow 名, job 名) 同時有 CANCELLED 與 SUCCESS 時，才逐 run 查 workflow_id、事件、head_branch 與 run_number：
+    同一組任一列取不到 run 連結，整組不掛 CIRun：那一列看不出屬於哪個 run，重名判斷會漏掉它。
+    rollup 只給 workflow 名，兩支 workflow 可以同名；事件與分支也要查。沒有 workflow 名或 run 連結的不查，也就永遠不被取代。
+    查不到就丟 GhError，不猜。"""
+    rows = [c for c in rollup if (c.get("name") or c.get("context")) not in ignore]
+    states = {}
+    for c in rows:
+        if c.get("workflowName"):
+            states.setdefault((c["workflowName"], c.get("name")), set()).add(_state(c).upper())
+    unlinked = {(c.get("workflowName"), c.get("name")) for c in rows if not RUN_URL.search(c.get("detailsUrl") or "")}
+    seen, out = {}, []
+    for c in rows:
+        entry = (c.get("name") or c.get("context"), _state(c))
+        group = (c.get("workflowName"), c.get("name"))
+        url = RUN_URL.search(c.get("detailsUrl") or "")
+        if url and group not in unlinked and {"CANCELLED", "SUCCESS"} <= states.get(group, set()):
+            run_id = url.group(1)
+            if run_id not in seen:
+                seen[run_id] = run_identity(run_id, repo)
+            workflow, number = seen[run_id]
+            entry += (checks.CIRun(workflow, run_id, c.get("startedAt"), c.get("completedAt"), number),)
+        out.append(entry)
+    return out
+
+
+def run_identity(run_id, repo=None) -> tuple:
+    """回傳 ((workflow_id, 事件, head_branch), run_number)。缺任一欄就丟 GhError。
+    head_branch 是短名（push tag 時是 tag 名）：同一個 commit 在兩個分支上跑的不能互相取代。"""
+    jq = "[.workflow_id, .event, .head_branch, .run_number] | @tsv"
+    out = _run(["api", f"repos/{_slug(repo)}/actions/runs/{run_id}", "--jq", jq]).stdout.strip()
+    parts = out.split("\t")
+    if len(parts) != 4 or not all(parts):
+        raise GhError(f"取不到 run {run_id} 的 workflow、事件、分支與序號：{out!r}")
+    return (parts[0], parts[1], parts[2]), parts[3]
+
+
 def fetch(number, repo=None, ci_mode=False, cfg=None, local_automerge_off=False, cwd=None, base_dir=None) -> checks.PR:
     """cwd：本機 repo 根目錄。非 CI 模式 classifier 跑在 base 最新版的 checkout：cwd 已是就直接用，否則自備暫存 worktree（或用 base_dir）。"""
     fields = "number,title,body,headRefOid,headRefName,baseRefName,isDraft,mergeable,state,changedFiles"
@@ -350,9 +395,7 @@ def fetch(number, repo=None, ci_mode=False, cfg=None, local_automerge_off=False,
             if mine & set(others[o["number"]]) and not checks.stacked_by_refs(base, d["headRefName"], meta):
                 meta["ancestor"] = is_ancestor(o["headRefOid"], d["headRefOid"], repo)
             metas[o["number"]] = meta
-        ignore = set(cfg["ci_ignore"])
-        ci = [((c.get("name") or c.get("context")), (c.get("conclusion") or c.get("state") or "PENDING"))
-              for c in d.get("statusCheckRollup", []) if (c.get("name") or c.get("context")) not in ignore]
+        ci = ci_entries(d.get("statusCheckRollup", []), set(cfg["ci_ignore"]), repo)
         comments = [((c.get("author") or {}).get("login", ""), c["body"]) for c in d.get("comments", [])]
         off = local_automerge_off or automerge_off(base, repo)
     return checks.PR(number=d["number"], head_sha=d["headRefOid"], title=d["title"], body=d["body"] or "", files=files,
@@ -366,7 +409,7 @@ def pr_removed(number, repo=None) -> set:
     """PR 刪掉的檔（files API 的 status == removed）。用來確認「head 上沒有 risk.json」是這支 PR 刪的，不是讀錯。"""
     out = _run(["api", f"repos/{_slug(repo)}/pulls/{number}/files", "--paginate", "--jq",
                 '.[] | select(.status == "removed") | .filename']).stdout
-    return {l.strip() for l in out.splitlines() if l.strip()}
+    return {ln.strip() for ln in out.splitlines() if ln.strip()}
 
 
 def open_pr_snapshots(repo=None, exclude=None, known=None) -> dict:

@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import fnmatch
 import re
+from collections import Counter
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from pr_checks import risk
 
@@ -18,6 +20,16 @@ GENERAL = re.compile(r"通用\s*[？?：:]\s*(?:是|否)(?!\s*[／｜|]\s*[是�
 ISSUE = re.compile(r"(?i)\b(?:refs|closes)\s+[\w./-]*#\d+")
 NO_ISSUE = re.compile(r"(?i)no-issue")
 OK_CI = ("SUCCESS", "SKIPPED", "NEUTRAL")
+
+
+@dataclass(frozen=True)
+class CIRun:
+    """一筆 CI 結果出自哪一次執行；只有判「取消是否已被取代」時用得到。"""
+    workflow: object          # (workflow_id, event, head_branch)；None＝不明
+    run_id: str
+    started: object           # ISO 8601 字串
+    completed: object
+    run_number: object        # 觸發順序；重跑同一個 run 不變
 
 
 @dataclass
@@ -31,7 +43,7 @@ class PR:
     mergeable: bool
     cfg: dict
     classifier_level: object = None          # classifier 的結論 R0–R3，沒設 classifier 為 None
-    ci: list = field(default_factory=list)   # [(名稱, 結論)]
+    ci: list = field(default_factory=list)   # [(名稱, 結論) 或 (名稱, 結論, CIRun)]
     comments: list = field(default_factory=list)  # [(作者, 內文)]
     other_pr_files: dict = field(default_factory=dict)  # {PR 編號: [檔]}
     other_pr_meta: dict = field(default_factory=dict)   # {PR 編號: {head_ref, base_ref, head_sha, ancestor}}；缺就當作沒有疊鏈關係
@@ -168,10 +180,59 @@ def check_acceptance(pr):
     return Result("7-驗收", not bad, "" if not bad else "驗收有「沒過」或「驗不了」")
 
 
+def _when(value):
+    """ISO 8601 → datetime；缺、看不懂、或 GitHub 表示「沒有」的零值都回 None。"""
+    try:
+        t = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.year > 1 and t.tzinfo else None
+
+
+def _number(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _repeated_names(entries) -> set:
+    """同一個 run 裡多於一筆的 job 名：分不出哪個對哪個，該名一律不取代。"""
+    seen = Counter((e[2].run_id, e[0]) for e in entries if len(e) > 2 and e[2] is not None)
+    return {name for (_, name), n in seen.items() if n > 1}
+
+
+def _replaces(new, old) -> bool:
+    """new 能不能取代被取消的 old（DD-2026-1248）。任一條件證明不了就是不能。
+    新舊看 run_number（觸發順序）：重跑舊 run 會拿到新的起訖時間。
+    「成功在取消那次結束後才開始」是 concurrency 取消舊 run 的順序；兩次重疊不算被取代。"""
+    if len(new) < 3 or len(old) < 3 or new[1].upper() != "SUCCESS" or new[0] != old[0]:
+        return False
+    a, b = old[2], new[2]
+    if a is None or b is None or a.workflow is None or a.workflow != b.workflow:
+        return False
+    first, later = _number(a.run_number), _number(b.run_number)
+    if first is None or later is None or later <= first:
+        return False
+    began, ended, after = _when(a.started), _when(a.completed), _when(b.started)
+    return None not in (began, ended, after) and after > began and after >= ended
+
+
 def check_ci(pr):
-    states = [s.upper() for _, s in pr.ci]
-    ok = bool(states) and all(s in OK_CI for s in states)
-    return Result("CI 全綠", ok, "" if ok else "CI 未全綠或沒有任何檢查：" + str(pr.ci))
+    """每一筆都要過；唯一例外是 CANCELLED 且有取代它的成功，略過哪幾筆寫在說明欄。"""
+    kept, dropped, repeated = [], [], _repeated_names(pr.ci)
+    for e in pr.ci:
+        cancelled = e[1].upper() == "CANCELLED" and e[0] not in repeated
+        new = next((n for n in pr.ci if _replaces(n, e)), None) if cancelled else None
+        if new is None:
+            kept.append((e[0], e[1]))
+        else:
+            dropped.append(f"{e[0]}（run {e[2].run_id} 取消，run {new[2].run_id} 成功）")
+    ok = bool(kept) and all(s.upper() in OK_CI for _, s in kept)
+    notes = [] if ok else ["CI 未全綠或沒有任何檢查：" + str(kept)]
+    if dropped:
+        notes.append("略過已被取代的取消：" + "、".join(dropped))
+    return Result("CI 全綠", ok, "；".join(notes))
 
 
 def check_r2_review(pr):
