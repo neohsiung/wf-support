@@ -1,5 +1,6 @@
 # 這個 repo 的內容會直接發布成網站，所以預設全部不收，只放行網站要用的檔。
 # 新增頁面或圖檔時，在下面加一行；沒加的話 git add 會提醒它被忽略。
+# .github/workflows/site-check.yml 的允許清單也要一起加。
 /*
 !/.gitignore
 !/.nojekyll
@@ -7,5 +8,10 @@
 !/README.md
 !/index.html
 !/day-and-hour/
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/site-check.yml
 
 .DS_Store

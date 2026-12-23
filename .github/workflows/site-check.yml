@@ -1,0 +1,55 @@
+# 這個 repo 的內容會直接發布成網站。這支檢查只看兩件事：版控裡只有允許的檔、必要的頁面都在。
+# 新增網站檔時，這裡的 ALLOW 與 .gitignore 都要加。
+name: site-check
+
+on:
+  pull_request:
+    branches: [gh-pages]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  site:
+    name: 只有網站檔
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: 版控裡只有允許的檔，必要的頁面都在
+        shell: bash
+        env:
+          ALLOW: '^(\.gitignore|\.nojekyll|CNAME|README\.md|index\.html|\.github/workflows/site-check\.yml|day-and-hour/([a-z0-9-]+/)*[a-z0-9-]+\.(html|css|js|png|jpg|webp|svg|ico))$'
+          REQUIRED: 'index.html day-and-hour/index.html CNAME .nojekyll'
+        run: |
+          files="$(mktemp)"
+          git ls-files > "$files"
+          bad=0
+
+          # grep 回 0 是有找到、1 是沒有、其他是 grep 自己失敗，不能當成沒有
+          rc=0
+          extra="$(grep -vE "$ALLOW" "$files")" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "::error::版控裡有不在允許清單的檔，合併後會一起發布："
+            echo "$extra"
+            bad=1
+          elif [ "$rc" -ne 1 ]; then
+            echo "::error::讀不出檔案清單（grep 回 $rc）"
+            exit 1
+          fi
+
+          for f in $REQUIRED; do
+            if ! grep -qxF "$f" "$files"; then
+              echo "::error::缺必要的檔：$f"
+              bad=1
+            fi
+          done
+
+          [ "$bad" -eq 0 ] && echo "一致：$(wc -l < "$files") 個檔，都在允許清單，必要的頁面都在"
+          exit "$bad"
