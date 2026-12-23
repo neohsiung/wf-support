@@ -1,0 +1,86 @@
+# 這個 repo 的內容會直接發布成網站。這支檢查只看兩件事：版控裡只有允許的檔、必要的頁面都在。
+# 規則就是下面的 ALLOW 與 REQUIRED（各佔一行、用單引號，因為會從 base 分支讀回同一行）。
+# base 分支的規則和這支 PR 的規則都要過，所以同一支 PR 不能一邊放寬規則、一邊放進新檔：
+# 要新增允許範圍外的檔，先開一支只改規則（這裡與 .gitignore），合併後再開一支放檔案。
+# 限制：workflow 取自受檢的 PR。PR 改到這個檔時，綠燈不算數，合併的人要自己看過這個檔的 diff。
+name: site-check
+
+on:
+  pull_request:
+    branches: [gh-pages]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  site:
+    name: 只有網站檔
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2   # 要讀得到 base（合併結果的第一個 parent）
+      - name: 版控裡只有允許的檔，必要的頁面都在
+        shell: bash
+        env:
+          ALLOW: '^(\.gitignore|\.nojekyll|CNAME|README\.md|index\.html|\.github/workflows/site-check\.yml|day-and-hour/([a-z0-9-]+/)*[a-z0-9-]+\.(html|css|js|png|jpg|webp|svg|ico))$'
+          REQUIRED: 'index.html day-and-hour/index.html CNAME .nojekyll'
+        run: |
+          self=.github/workflows/site-check.yml
+          files="$(mktemp)"
+          git ls-files > "$files"
+          bad=0
+
+          check() {   # $1 規則來源、$2 允許清單、$3 必要的檔
+            local rc=0 extra f
+            if [ -z "$2" ] || [ -z "$3" ]; then
+              echo "::error::讀不出$1的規則"
+              exit 1
+            fi
+            # grep 回 0 是有找到、1 是沒有、其他是 grep 自己失敗，不能當成沒有
+            extra="$(grep -vE "$2" "$files")" || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              echo "::error::照$1的規則，版控裡有不在允許清單的檔，合併後會一起發布："
+              echo "$extra"
+              bad=1
+            elif [ "$rc" -ne 1 ]; then
+              echo "::error::照$1的規則讀不出檔案清單（grep 回 ${rc}）"
+              exit 1
+            fi
+            for f in $3; do
+              if ! grep -qxF "$f" "$files"; then
+                echo "::error::照$1的規則，缺必要的檔：$f"
+                bad=1
+              fi
+            done
+          }
+
+          rule() { sed -n "s/^ *$1: '\(.*\)'\$/\1/p"; }   # 從 workflow 內容讀回一條規則
+
+          check "這支 PR " "$ALLOW" "$REQUIRED"
+          # 現在就確認讀得回同樣的規則，不然合併後每支 PR 都會讀不出 base 的規則
+          if [ "$(rule ALLOW < "$self")" != "$ALLOW" ] || [ "$(rule REQUIRED < "$self")" != "$REQUIRED" ]; then
+            echo "::error::ALLOW 與 REQUIRED 要各佔一行、用單引號，不然合併後讀不回來"
+            bad=1
+          fi
+
+          # 受檢的是合併結果：第一個 parent 是 base。不是合併結果就讀不到 base，直接失敗
+          git rev-parse -q --verify 'HEAD^2' > /dev/null || { echo "::error::不是合併結果，讀不到 base"; exit 1; }
+          found="$(git ls-tree --name-only 'HEAD^1' -- "$self")"
+          if [ -z "$found" ]; then
+            echo "::notice::base 還沒有這支檢查，這次只照這支 PR 的規則看"
+          else
+            old="$(git show "HEAD^1:$self")"
+            check " base " "$(rule ALLOW <<< "$old")" "$(rule REQUIRED <<< "$old")"
+            git diff --quiet 'HEAD^1' HEAD -- "$self" .gitignore ||
+              echo "::warning::這支 PR 改到檢查或 .gitignore，綠燈不算數，合併的人要自己看過 diff"
+          fi
+
+          [ "$bad" -eq 0 ] && echo "一致：$(wc -l < "$files") 個檔，都在允許清單，必要的頁面都在"
+          exit "$bad"
